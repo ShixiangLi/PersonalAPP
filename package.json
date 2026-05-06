@@ -1,0 +1,49 @@
+{
+  "name": "app",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+    "scripts": {
+    "dev": "vite",
+    "agent:dev": "node server/agent-api.mjs",
+    "dev:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-dev.ps1",
+    "agent:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-dev.ps1 -Target agent",
+    "web:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-dev.ps1 -Target web",
+    "mobile:start": "npm --prefix mobile run start",
+    "mobile:start:clear": "npm --prefix mobile run start:clear",
+    "mobile:ios": "npm --prefix mobile run ios",
+    "mobile:web": "npm --prefix mobile run web",
+    "mobile:typecheck": "npm --prefix mobile run typecheck",
+    "mobile:doctor": "npm --prefix mobile run doctor",
+    "mobile:build:ios:dev": "npm --prefix mobile run build:ios:dev",
+    "mobile:build:ios:preview": "npm --prefix mobile run build:ios:preview",
+    "mobile:build:ios:production": "npm --prefix mobile run build:ios:production",
+    "mobile:submit:ios:production": "npm --prefix mobile run submit:ios:production",
+    "check:siliconflow": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-siliconflow.ps1",
+    "check:router": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-agent-router.ps1",
+    "build": "tsc -b && vite build",
+    "lint": "eslint .",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.104.1",
+    "lucide-react": "^1.11.0",
+    "react": "^19.2.5",
+    "react-dom": "^19.2.5",
+    "recharts": "^3.8.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.12.2",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.1",
+    "eslint": "^10.2.1",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.2",
+    "globals": "^17.5.0",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.58.2",
+    "vite": "^8.0.10"
+  }
+}

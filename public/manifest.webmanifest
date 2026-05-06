@@ -1,0 +1,17 @@
+{
+  "name": "AI智能协同助理",
+  "short_name": "AI助理",
+  "description": "自然语言驱动的个人效率与知识管理工作台。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7f6",
+  "theme_color": "#2f9e91",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
