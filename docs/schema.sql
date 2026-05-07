@@ -25,6 +25,20 @@ create index entries_workspace_created_idx on entries (workspace_id, created_at 
 create index entries_type_idx on entries (workspace_id, type);
 create index entries_payload_gin_idx on entries using gin (payload);
 
+alter table entries replica identity full;
+
+create or replace function touch_updated_at()
+returns trigger as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$ language plpgsql;
+
+create trigger entries_touch_updated_at
+before update on entries
+for each row execute function touch_updated_at();
+
 create table tasks (
   id uuid primary key default gen_random_uuid(),
   workspace_id uuid not null references workspaces(id),
@@ -124,3 +138,53 @@ create table entry_embeddings (
   metadata jsonb not null default '{}',
   created_at timestamptz not null default now()
 );
+
+do $$
+begin
+  alter publication supabase_realtime add table entries;
+exception
+  when duplicate_object then null;
+end $$;
+
+-- Personal single-user mode:
+-- Keep RLS disabled while you are the only user and the anon key is private in your own clients.
+-- For a safer personal setup, enable Supabase Auth and uncomment the policies below.
+--
+-- alter table workspaces enable row level security;
+-- alter table entries enable row level security;
+--
+-- create policy "personal workspace read"
+-- on workspaces for select
+-- using (owner_id = auth.uid());
+--
+-- create policy "personal workspace write"
+-- on workspaces for all
+-- using (owner_id = auth.uid())
+-- with check (owner_id = auth.uid());
+--
+-- create policy "personal entries read"
+-- on entries for select
+-- using (
+--   exists (
+--     select 1 from workspaces
+--     where workspaces.id = entries.workspace_id
+--     and workspaces.owner_id = auth.uid()
+--   )
+-- );
+--
+-- create policy "personal entries write"
+-- on entries for all
+-- using (
+--   exists (
+--     select 1 from workspaces
+--     where workspaces.id = entries.workspace_id
+--     and workspaces.owner_id = auth.uid()
+--   )
+-- )
+-- with check (
+--   exists (
+--     select 1 from workspaces
+--     where workspaces.id = entries.workspace_id
+--     and workspaces.owner_id = auth.uid()
+--   )
+-- );

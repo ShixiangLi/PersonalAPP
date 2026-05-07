@@ -40,7 +40,7 @@ import './App.css'
 import { quickPrompts, seedEntries, seedTrace } from './data/seed'
 import { createAgentGateway } from './gateways/agentGateway'
 import { createEntriesRepository } from './repositories/entriesRepository'
-import { shouldUseRemoteAgent, shouldUseSupabase } from './config/env'
+import { shouldUseDirectAgent, shouldUseRemoteAgent, shouldUseSupabase } from './config/env'
 import type {
   AgentTrace,
   AiEntry,
@@ -55,10 +55,10 @@ import type {
 const THEME_KEY = 'ai-copilot-theme'
 const THINKING_KEY = 'ai-copilot-thinking'
 const entriesRepository = createEntriesRepository(shouldUseSupabase ? 'supabase' : 'local')
-const agentGateway = createAgentGateway(shouldUseRemoteAgent ? 'remote' : 'local')
+const agentGateway = createAgentGateway(shouldUseDirectAgent ? 'direct' : shouldUseRemoteAgent ? 'remote' : 'local')
 const runtimeMode = {
   data: shouldUseSupabase ? 'Supabase' : 'Local',
-  agent: shouldUseRemoteAgent ? 'Remote API' : 'Local mock',
+  agent: shouldUseDirectAgent ? 'Direct LLM' : shouldUseRemoteAgent ? 'Remote API' : 'Local mock',
 }
 
 const createClientId = (prefix: string) => {
@@ -696,8 +696,21 @@ function App() {
         setSystemMessage(`数据源读取失败，已回退到演示数据：${String(error)}`)
       })
 
+    const unsubscribe = entriesRepository.subscribe?.(
+      (syncedEntries) => {
+        if (!isMounted) return
+        setEntries(syncedEntries)
+        setSystemMessage(`${runtimeMode.data} 实时同步完成 · ${runtimeMode.agent} agent`)
+      },
+      (error) => {
+        if (!isMounted) return
+        setSystemMessage(`实时同步暂不可用，继续使用本地缓存：${String(error)}`)
+      },
+    )
+
     return () => {
       isMounted = false
+      unsubscribe?.()
     }
   }, [])
 

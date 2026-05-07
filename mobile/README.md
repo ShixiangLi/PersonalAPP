@@ -1,27 +1,66 @@
 # AI 智能协同助理 iPhone App
 
-本目录是 iPhone 端 Expo / React Native 应用。当前推荐先使用真机局域网联调，稳定后再走 EAS Development Build、Preview 包和 TestFlight。
+本目录是 iPhone 端 Expo / React Native 应用。当前推荐个人使用模式为 `Supabase 同步 + Direct LLM`：手机可以独立使用流量运行，不依赖电脑上的本机 Agent API。
 
 ## 1. 前置环境
 
 - Node.js 与 npm 已安装，并已在仓库根目录执行过 `npm install`。
-- iPhone 与开发电脑连接同一个 Wi-Fi。
-- 关闭 iPhone 和电脑上的全局代理/VPN，或确保代理规则放行局域网地址。
-- Windows 防火墙弹出 Node.js 访问提示时，允许“专用网络”访问。
+- Expo Go 联调时，iPhone 与开发电脑需要同一个 Wi-Fi。
+- Direct LLM + Supabase 的实际使用阶段，iPhone 只要能联网即可，可以使用蜂窝流量。
 - 构建安装包需要 Expo / EAS 账号；提交 TestFlight 需要 Apple Developer Program 账号。
 
-## 2. 本机联调配置
+## 2. 独立使用配置
 
-根目录 `.env` 需要让 Agent API 监听局域网：
+根目录执行：
 
-```env
-PORT=8787
-HOST=0.0.0.0
+```powershell
+npm run env:sync-direct
 ```
 
-`mobile/.env` 需要指向开发电脑的局域网 IP，而不是 `127.0.0.1`：
+该命令会从系统环境变量 `SILICONFLOW_API_KEY` 读取 key，写入根目录 `.env` 和 `mobile/.env`：
 
 ```env
+VITE_AGENT_PROVIDER=direct
+VITE_LLM_BASE_URL=https://api.siliconflow.cn/v1
+VITE_LLM_MODEL=Qwen/Qwen3-32B
+
+EXPO_PUBLIC_AGENT_PROVIDER=direct
+EXPO_PUBLIC_LLM_BASE_URL=https://api.siliconflow.cn/v1
+EXPO_PUBLIC_LLM_MODEL=Qwen/Qwen3-32B
+```
+
+同时确认 `mobile/.env` 有同一个 Supabase 项目：
+
+```env
+EXPO_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
+EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=你的_supabase_publishable_key
+EXPO_PUBLIC_WORKSPACE_ID=你的_workspace_id
+EXPO_PUBLIC_USER_ID=你的_user_id
+```
+
+这些值要和根目录 `.env` 中的 `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY`、`VITE_WORKSPACE_ID`、`VITE_USER_ID` 保持一致。配置后，iPhone 端会读写 Supabase `entries` 表，并通过 Realtime 接收 PC 端变更。离线或云端不可用时会使用本地 AsyncStorage 缓存。
+
+## 3. Expo Go 真机联调
+
+在仓库根目录启动 Expo：
+
+```powershell
+npm run mobile:start:clear
+```
+
+然后：
+
+1. iPhone 安装 Expo Go。
+2. 用 Expo Go 扫描终端二维码。
+3. 进入 App 后打开 AI 浮窗，发一条测试输入。
+4. 修改内容后，在 PC Web 刷新或等待 Realtime，同步内容应出现在同一 Supabase workspace。
+
+## 4. 可选：本机 Agent API 联调
+
+如果要测试本机 Agent API，而不是 Direct LLM，再把 `EXPO_PUBLIC_AGENT_PROVIDER=remote`，并让 `mobile/.env` 指向开发电脑的局域网 IP，而不是 `127.0.0.1`：
+
+```env
+EXPO_PUBLIC_AGENT_PROVIDER=remote
 EXPO_PUBLIC_AGENT_API_BASE_URL=http://192.168.1.60:8787/api
 ```
 
@@ -33,7 +72,7 @@ Get-NetIPAddress -AddressFamily IPv4 |
   Select-Object InterfaceAlias,IPAddress
 ```
 
-## 3. 启动本机服务
+启动本机服务：
 
 在仓库根目录启动 Agent API：
 
@@ -49,21 +88,6 @@ http://192.168.1.60:8787/api/health
 ```
 
 第二个地址能打开，才说明 iPhone 可以访问后端。
-
-## 4. Expo Go 真机联调
-
-另开一个终端，在仓库根目录启动 Expo：
-
-```powershell
-npm run mobile:start:clear
-```
-
-然后：
-
-1. iPhone 安装 Expo Go。
-2. 用 Expo Go 扫描终端二维码。
-3. 进入 App 后打开 AI 浮窗，发一条测试输入。
-4. 如果请求失败，优先检查 `mobile/.env` 里的 IP、电脑防火墙、手机与电脑是否同一 Wi-Fi。
 
 Expo Go 适合快速看 UI 和 JS 逻辑。后续如果接入语音、日历、通知等原生能力，建议使用 Development Build。
 
@@ -100,7 +124,7 @@ npm run mobile:start:clear
 npm run mobile:build:ios:preview
 ```
 
-该方式适合小范围安装验证，不依赖本机 Metro，但 App 仍会访问 `mobile/.env` 构建时写入的 Agent API 地址。准备外网测试前，需要把后端部署到公网 HTTPS 地址，并更新 `EXPO_PUBLIC_AGENT_API_BASE_URL`。
+该方式适合小范围安装验证，不依赖本机 Metro。若使用 Direct LLM 模式，安装包会使用构建时写入的 Supabase 和 LLM 配置，不需要本机 Agent API；若切到 remote 模式，才需要把后端部署到公网 HTTPS 地址，并更新 `EXPO_PUBLIC_AGENT_API_BASE_URL`。
 
 ## 7. TestFlight / 正式包
 
@@ -119,7 +143,7 @@ npm run mobile:submit:ios:production
 提交前建议确认：
 
 - `mobile/app.json` 的 `ios.bundleIdentifier` 与 Apple Developer 后台一致。
-- 后端 API 使用公网 HTTPS 地址。
+- Direct LLM 模式下确认 Supabase 与 LLM 配置有效；remote 模式下确认后端 API 使用公网 HTTPS 地址。
 - 关闭 mock fallback 或明确标记测试环境。
 - 隐私权限文案、图标、启动图和应用名称已经准备好。
 

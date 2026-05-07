@@ -1,5 +1,8 @@
-import { StatusBar } from 'expo-status-bar'
-import { useMemo, useState } from 'react'
+﻿import { StatusBar } from 'expo-status-bar'
+import 'react-native-url-polyfill/auto'
+import AsyncStorage from '@react-native-async-storage/async-storage'
+import { createClient } from '@supabase/supabase-js'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   Alert,
@@ -35,6 +38,7 @@ type EntryType = 'memo' | 'project' | 'research' | 'daily' | 'bookkeeping'
 type EntryFilter = EntryType | 'all'
 type Accent = 'iris' | 'teal' | 'coral' | 'amber' | 'green'
 type AgentRuntimeOptions = { enableThinking?: boolean }
+type AgentProvider = 'local' | 'remote' | 'direct'
 
 interface ScheduleItem {
   date?: string
@@ -75,6 +79,31 @@ interface AiEntry {
 
 const now = '2026-04-28T10:20:00+08:00'
 const AGENT_API_BASE_URL = process.env.EXPO_PUBLIC_AGENT_API_BASE_URL || 'http://127.0.0.1:8787/api'
+const AGENT_PROVIDER = (process.env.EXPO_PUBLIC_AGENT_PROVIDER as AgentProvider | undefined) ?? 'local'
+const DIRECT_LLM_BASE_URL = process.env.EXPO_PUBLIC_LLM_BASE_URL
+const DIRECT_LLM_API_KEY = process.env.EXPO_PUBLIC_LLM_API_KEY
+const DIRECT_LLM_MODEL = process.env.EXPO_PUBLIC_LLM_MODEL || 'Qwen/Qwen3-32B'
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL
+const SUPABASE_PUBLISHABLE_KEY = process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+const WORKSPACE_ID = process.env.EXPO_PUBLIC_WORKSPACE_ID
+const USER_ID = process.env.EXPO_PUBLIC_USER_ID
+const MOBILE_CACHE_KEY = 'ai-copilot-mobile-entries-cache-v1'
+const mobileSupabase =
+  SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      })
+    : null
+const isCloudSyncEnabled = Boolean(mobileSupabase && WORKSPACE_ID && USER_ID)
+const isDirectAgentEnabled = Boolean(AGENT_PROVIDER === 'direct' && DIRECT_LLM_BASE_URL && DIRECT_LLM_API_KEY)
+const isRemoteAgentEnabled = Boolean(AGENT_PROVIDER === 'remote' && AGENT_API_BASE_URL)
+const mobileRuntimeLabel = `${isCloudSyncEnabled ? 'Supabase sync' : 'Local cache'} · ${
+  isDirectAgentEnabled ? 'Direct LLM' : isRemoteAgentEnabled ? 'Remote Agent' : 'Local agent'
+}`
 
 const initialEntries: AiEntry[] = [
   {
@@ -233,6 +262,79 @@ const localDateKey = (date: Date) => {
 
 const createId = (prefix: string) => `${prefix}-${Date.now()}-${Math.round(Math.random() * 1000)}`
 
+const stripTrailingSlash = (value: string) => value.replace(/\/+$/, '')
+
+const extractJsonObject = (text: string) => {
+  const cleaned = text
+    .replace(/^```(?:json)?/i, '')
+    .replace(/```$/i, '')
+    .trim()
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start < 0 || end < start) throw new Error('Direct LLM response does not contain JSON')
+  return JSON.parse(cleaned.slice(start, end + 1)) as unknown
+}
+
+const accentForType = (type?: EntryType): Accent => {
+  if (type === 'bookkeeping') return 'teal'
+  if (type === 'research') return 'coral'
+  if (type === 'project') return 'iris'
+  if (type === 'daily') return 'green'
+  return 'amber'
+}
+
+const saveMobileEntries = async (entries: AiEntry[]) => {
+  await AsyncStorage.setItem(MOBILE_CACHE_KEY, JSON.stringify(entries))
+}
+
+const readMobileCache = async () => {
+  const raw = await AsyncStorage.getItem(MOBILE_CACHE_KEY)
+  if (!raw) return []
+
+  try {
+    const parsed = JSON.parse(raw) as AiEntry[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+const loadMobileEntries = async () => {
+  if (!isCloudSyncEnabled || !mobileSupabase || !WORKSPACE_ID) {
+    const cached = await readMobileCache()
+    return cached.length ? cached : initialEntries
+  }
+
+  const { data, error } = await mobileSupabase
+    .from('entries')
+    .select('*')
+    .eq('workspace_id', WORKSPACE_ID)
+    .order('created_at', { ascending: false })
+
+  if (error) {
+    const cached = await readMobileCache()
+    if (cached.length) return cached
+    throw error
+  }
+
+  const entries = data?.length ? data.map(rowToMobileEntry) : await readMobileCache()
+  const nextEntries = entries.length ? entries : initialEntries
+  await saveMobileEntries(nextEntries)
+  return nextEntries
+}
+
+const upsertMobileEntry = async (entry: AiEntry) => {
+  if (!isCloudSyncEnabled || !mobileSupabase || !WORKSPACE_ID || !USER_ID) return
+  const { error } = await mobileSupabase.from('entries').upsert(mobileEntryToRow(entry))
+  if (error) throw error
+}
+
+const deleteMobileEntry = async (id: string) => {
+  if (!isCloudSyncEnabled || !mobileSupabase) return
+  const { error } = await mobileSupabase.from('entries').delete().eq('id', id)
+  if (error) throw error
+}
+
 const getFinanceStats = (entries: AiEntry[]) => {
   const bookkeeping = entries.filter((entry) => entry.type === 'bookkeeping')
   const income = bookkeeping
@@ -326,7 +428,55 @@ export default function App() {
   const [isThinkingEnabled, setIsThinkingEnabled] = useState(false)
   const [activeDocumentDomain, setActiveDocumentDomain] = useState('goal')
   const [input, setInput] = useState('今天打车花了30')
-  const [systemMessage, setSystemMessage] = useState('Mobile local agent · ready')
+  const [systemMessage, setSystemMessage] = useState(`${mobileRuntimeLabel} · ready`)
+
+  useEffect(() => {
+    let mounted = true
+
+    loadMobileEntries()
+      .then((loadedEntries) => {
+        if (!mounted) return
+        setEntries(loadedEntries)
+        setSystemMessage(`${mobileRuntimeLabel} · ready`)
+      })
+      .catch((error: unknown) => {
+        if (!mounted) return
+        setSystemMessage(`同步读取失败，使用内置数据：${String(error)}`)
+      })
+
+    if (!isCloudSyncEnabled || !mobileSupabase || !WORKSPACE_ID) {
+      return () => {
+        mounted = false
+      }
+    }
+
+    const refresh = () => {
+      loadMobileEntries()
+        .then((loadedEntries) => {
+          if (!mounted) return
+          setEntries(loadedEntries)
+          setSystemMessage('Supabase 实时同步完成')
+        })
+        .catch((error: unknown) => {
+          if (!mounted) return
+          setSystemMessage(`实时同步暂不可用，继续使用本地缓存：${String(error)}`)
+        })
+    }
+
+    const channel = mobileSupabase
+      .channel('mobile-entries-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'entries', filter: `workspace_id=eq.${WORKSPACE_ID}` },
+        refresh,
+      )
+      .subscribe()
+
+    return () => {
+      mounted = false
+      void mobileSupabase.removeChannel(channel)
+    }
+  }, [])
 
   const finance = useMemo(() => getFinanceStats(entries), [entries])
   const projectStats = useMemo(() => getDocumentStats(entries, 'project'), [entries])
@@ -338,7 +488,12 @@ export default function App() {
     documentEntries.find((entry) => entry.id === selectedDocumentId) ?? documentEntries[0] ?? entries.find((entry) => entry.id === selectedDocumentId)
 
   const updateEntry = (updatedEntry: AiEntry) => {
-    setEntries((current) => current.map((entry) => (entry.id === updatedEntry.id ? updatedEntry : entry)))
+    setEntries((current) => {
+      const next = current.map((entry) => (entry.id === updatedEntry.id ? updatedEntry : entry))
+      void saveMobileEntries(next)
+      return next
+    })
+    void upsertMobileEntry(updatedEntry)
   }
 
   const deleteEntry = (entry: AiEntry) => {
@@ -348,7 +503,12 @@ export default function App() {
         text: '删除',
         style: 'destructive',
         onPress: () => {
-          setEntries((current) => current.filter((item) => item.id !== entry.id))
+          setEntries((current) => {
+            const next = current.filter((item) => item.id !== entry.id)
+            void saveMobileEntries(next)
+            return next
+          })
+          void deleteMobileEntry(entry.id)
           if (selectedDocumentId === entry.id) setSelectedDocumentId('')
           setSystemMessage(`已删除 ${entry.title}`)
         },
@@ -438,14 +598,15 @@ export default function App() {
             accent: 'green',
             payload: { amount: target.payload.amount, direction: 'income', category: '报销收入' },
           }
-          setEntries((current) => [
+          const markedExpense = { ...target, payload: { ...target.payload, reimbursementStatus: 'reimbursed' as const } }
+          const nextEntries = [
             reimbursement,
-            ...current.map((entry) =>
-              entry.id === target.id
-                ? { ...entry, payload: { ...entry.payload, reimbursementStatus: 'reimbursed' as const } }
-                : entry,
-            ),
-          ])
+            ...entries.map((entry) => (entry.id === target.id ? markedExpense : entry)),
+          ]
+          setEntries(nextEntries)
+          await saveMobileEntries(nextEntries)
+          await upsertMobileEntry(reimbursement)
+          await upsertMobileEntry(markedExpense)
           setActiveFilter('bookkeeping')
           setSystemMessage('已新增报销收入，并保留原支出')
           setInput('')
@@ -457,14 +618,14 @@ export default function App() {
       if ((activeFilter === 'project' || activeFilter === 'research') && selectedDocument?.payload.document) {
         let updated: AiEntry
         try {
-          updated = await patchRemoteDocument(selectedDocument, trimmed, { enableThinking: isThinkingEnabled })
-          setSystemMessage('已通过远程 Agent 写入文档')
+          updated = await patchAgentDocument(selectedDocument, trimmed, { enableThinking: isThinkingEnabled })
+          setSystemMessage(`已通过 ${isDirectAgentEnabled ? 'Direct LLM' : isRemoteAgentEnabled ? 'Remote Agent' : 'Local Agent'} 写入文档`)
         } catch {
           updated = patchDocument(selectedDocument, trimmed)
-          setSystemMessage('远程 Agent 暂不可用，已保存移动端草稿')
+          setSystemMessage('Agent 暂不可用，已保存移动端草稿')
         }
 
-        setEntries((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)))
+        updateEntry(updated)
         setSelectedDocumentId(updated.id)
         setInput('')
         setIsComposerOpen(false)
@@ -473,14 +634,19 @@ export default function App() {
 
       let created: AiEntry
       try {
-        created = await createRemoteEntry(trimmed, { enableThinking: isThinkingEnabled })
-        setSystemMessage(`已通过远程 Agent 创建${typeLabel[created.type]}记录`)
+        created = await createAgentEntry(trimmed, { enableThinking: isThinkingEnabled })
+        setSystemMessage(`已通过 ${isDirectAgentEnabled ? 'Direct LLM' : isRemoteAgentEnabled ? 'Remote Agent' : 'Local Agent'} 创建${typeLabel[created.type]}记录`)
       } catch {
         created = createEntryFromInput(trimmed)
-        setSystemMessage(`远程 Agent 暂不可用，已本地创建${typeLabel[created.type]}记录`)
+        setSystemMessage(`Agent 暂不可用，已本地创建${typeLabel[created.type]}记录`)
       }
 
-      setEntries((current) => [created, ...current])
+      setEntries((current) => {
+        const next = [created, ...current]
+        void saveMobileEntries(next)
+        return next
+      })
+      await upsertMobileEntry(created)
       setActiveFilter(created.type)
       if (created.payload.document) setSelectedDocumentId(created.id)
       setInput('')
@@ -1232,7 +1398,10 @@ function createEntryFromInput(input: string): AiEntry {
   }
 }
 
-async function createRemoteEntry(input: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+async function createAgentEntry(input: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+  if (isDirectAgentEnabled) return createDirectEntry(input, options)
+  if (!isRemoteAgentEnabled) return createEntryFromInput(input)
+
   const response = await fetch(`${AGENT_API_BASE_URL}/agent/ingest`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1244,7 +1413,10 @@ async function createRemoteEntry(input: string, options?: AgentRuntimeOptions): 
   return agentEntryToMobileEntry(result.entry)
 }
 
-async function patchRemoteDocument(entry: AiEntry, instruction: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+async function patchAgentDocument(entry: AiEntry, instruction: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+  if (isDirectAgentEnabled) return patchDirectDocument(entry, instruction, options)
+  if (!isRemoteAgentEnabled) return patchDocument(entry, instruction)
+
   const response = await fetch(`${AGENT_API_BASE_URL}/agent/document-patch`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1254,6 +1426,102 @@ async function patchRemoteDocument(entry: AiEntry, instruction: string, options?
 
   const result = (await response.json()) as { entry: unknown }
   return agentEntryToMobileEntry(result.entry)
+}
+
+async function createDirectEntry(input: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+  const fallback = createEntryFromInput(input)
+  const raw = await directChatJson(
+    [
+      {
+        role: 'system',
+        content: [
+          'You are the direct on-device agent for a personal productivity and knowledge-management app.',
+          'Return JSON only with shape {"entry": AiEntry}.',
+          'AiEntry.type must be one of memo, project, research, daily, bookkeeping.',
+          'A sentence with date/time/travel/event is daily, not memo.',
+          'Research/project requests should create a concrete document in payload.document.blocks.',
+          'Bookkeeping reimbursements are income records, not deletion of the original expense.',
+          'Use concise Chinese for user-facing fields.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({ input, fallbackEntry: mobileEntryToAgentEntry(fallback) }),
+      },
+    ],
+    options,
+  )
+  const result = raw as { entry?: unknown }
+  return agentEntryToMobileEntry(result.entry ?? raw)
+}
+
+async function patchDirectDocument(entry: AiEntry, instruction: string, options?: AgentRuntimeOptions): Promise<AiEntry> {
+  const raw = await directChatJson(
+    [
+      {
+        role: 'system',
+        content: [
+          'You are the direct on-device document editing agent.',
+          'Return JSON only with shape {"entry": AiEntry}.',
+          'Preserve entry id/type/createdAt.',
+          'Support add, rewrite and delete operations on payload.document.blocks.',
+          'Keep research/project content concrete and useful for real work. Use Chinese.',
+        ].join('\n'),
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({ instruction, currentEntry: mobileEntryToAgentEntry(entry) }),
+      },
+    ],
+    options,
+  )
+  const result = raw as { entry?: unknown }
+  const updated = agentEntryToMobileEntry(result.entry ?? raw)
+  return {
+    ...updated,
+    id: entry.id,
+    type: entry.type,
+    createdAt: entry.createdAt,
+  }
+}
+
+async function directChatJson(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  options?: AgentRuntimeOptions,
+) {
+  if (!DIRECT_LLM_BASE_URL || !DIRECT_LLM_API_KEY) throw new Error('Direct LLM config is missing')
+
+  const body: Record<string, unknown> = {
+    model: DIRECT_LLM_MODEL,
+    messages,
+    temperature: 0.2,
+    max_tokens: options?.enableThinking ? 2600 : 1400,
+    response_format: { type: 'json_object' },
+  }
+
+  if (DIRECT_LLM_BASE_URL.includes('siliconflow')) {
+    body.enable_thinking = options?.enableThinking === true
+    if (options?.enableThinking) body.thinking_budget = 64
+  }
+
+  const response = await fetch(`${stripTrailingSlash(DIRECT_LLM_BASE_URL)}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${DIRECT_LLM_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  })
+
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(`Direct LLM failed with ${response.status}: ${text.slice(0, 160)}`)
+  }
+
+  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> }
+  const content = data.choices?.[0]?.message?.content
+  if (!content) throw new Error('Direct LLM returned empty content')
+  return extractJsonObject(content)
 }
 
 function agentEntryToMobileEntry(raw: unknown): AiEntry {
@@ -1306,6 +1574,94 @@ function agentEntryToMobileEntry(raw: unknown): AiEntry {
           }
         : undefined,
     },
+  }
+}
+
+function rowToMobileEntry(row: Record<string, unknown>): AiEntry {
+  const payload = (row.payload as Record<string, unknown> | undefined) ?? {}
+  const ui = payload.ui as { accent?: Accent } | undefined
+  const type = (row.type as EntryType | undefined) ?? 'memo'
+  const document = payload.document as
+    | {
+        path?: string
+        status?: KnowledgeDocument['status']
+        lastEditedAt?: string
+        blocks?: Array<{ type?: string; text?: string; checked?: boolean }>
+        changes?: Array<{ id?: string; at?: string; summary?: string }>
+      }
+    | undefined
+
+  return {
+    id: String(row.id),
+    type,
+    title: String(row.title ?? '未命名记录'),
+    summary: String(row.summary ?? ''),
+    tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+    accent: ui?.accent ?? accentForType(type),
+    payload: {
+      amount: typeof payload.amount === 'number' ? payload.amount : undefined,
+      direction: payload.direction === 'income' ? 'income' : payload.direction === 'expense' ? 'expense' : undefined,
+      category: typeof payload.category === 'string' ? payload.category : undefined,
+      progress: typeof payload.progress === 'number' ? payload.progress : undefined,
+      reimbursementStatus:
+        payload.reimbursementStatus === 'reimbursed' || payload.reimbursementStatus === 'pending'
+          ? payload.reimbursementStatus
+          : undefined,
+      schedule: Array.isArray(payload.schedule) ? (payload.schedule as ScheduleItem[]) : undefined,
+      document: document
+        ? {
+            path: document.path ?? '/Mobile/未命名文档.md',
+            status: document.status ?? 'draft',
+            lastEditedAt: document.lastEditedAt ?? String(row.updated_at ?? new Date().toISOString()),
+            body: blocksToMobileBody(document.blocks ?? []),
+            changes: (document.changes ?? []).map((change) => ({
+              id: change.id ?? createId('change'),
+              at: change.at ?? new Date().toISOString(),
+              summary: change.summary ?? '同步更新文档',
+            })),
+          }
+        : undefined,
+    },
+  }
+}
+
+function mobileEntryToRow(entry: AiEntry) {
+  const document = entry.payload.document
+  const now = new Date().toISOString()
+
+  return {
+    id: entry.id,
+    workspace_id: WORKSPACE_ID,
+    user_id: USER_ID,
+    type: entry.type,
+    title: entry.title,
+    summary: entry.summary,
+    content_md: document?.body ?? null,
+    payload: {
+      ...entry.payload,
+      document: document
+        ? {
+            path: document.path,
+            status: document.status,
+            owner: '我',
+            lastEditedAt: document.lastEditedAt,
+            properties: [{ label: '来源', value: 'iPhone App' }],
+            blocks: mobileBodyToBlocks(document.body),
+            changes: document.changes.map((change) => ({ ...change, actor: 'user' })),
+          }
+        : undefined,
+      ui: {
+        card: `${entry.type}_mobile`,
+        accent: entry.accent,
+        icon: entry.type === 'research' ? 'book' : entry.type === 'project' ? 'kanban' : 'wallet',
+      },
+    },
+    tags: entry.tags,
+    confidence: 0.9,
+    occurred_at: entry.createdAt,
+    created_at: entry.createdAt,
+    updated_at: now,
   }
 }
 

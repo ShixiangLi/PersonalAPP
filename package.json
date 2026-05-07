@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-    "scripts": {
+  "scripts": {
     "dev": "vite",
     "agent:dev": "node server/agent-api.mjs",
     "dev:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-dev.ps1",
@@ -19,14 +19,18 @@
     "mobile:build:ios:preview": "npm --prefix mobile run build:ios:preview",
     "mobile:build:ios:production": "npm --prefix mobile run build:ios:production",
     "mobile:submit:ios:production": "npm --prefix mobile run submit:ios:production",
+    "env:sync-direct": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-direct-env.ps1",
     "check:siliconflow": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-siliconflow.ps1",
     "check:router": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-agent-router.ps1",
+    "check:supabase": "node scripts/check-supabase-sync.mjs",
+    "seed:supabase": "node scripts/seed-supabase-entries.mjs",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.104.1",
+    "expo": "^55.0.23",
     "lucide-react": "^1.11.0",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",

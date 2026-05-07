@@ -4,6 +4,9 @@ import { supabase } from '../lib/supabase'
 import type { AiEntry } from '../types'
 
 const STORAGE_KEY = 'ai-copilot-entries-v2'
+const CACHE_KEY = 'ai-copilot-entries-cloud-cache-v1'
+
+type EntryRow = Record<string, unknown>
 
 export interface EntriesRepository {
   list(): Promise<AiEntry[]>
@@ -11,6 +14,7 @@ export interface EntriesRepository {
   upsert(entry: AiEntry): Promise<void>
   delete(id: string): Promise<void>
   reset(): Promise<AiEntry[]>
+  subscribe?(onEntries: (entries: AiEntry[]) => void, onError?: (error: unknown) => void): () => void
 }
 
 export class LocalEntriesRepository implements EntriesRepository {
@@ -49,21 +53,30 @@ export class LocalEntriesRepository implements EntriesRepository {
 }
 
 export class SupabaseEntriesRepository implements EntriesRepository {
+  private local = new LocalEntriesRepository()
+
   async list() {
-    if (!supabase) return seedEntries
+    if (!supabase) return this.local.list()
 
     const { data, error } = await supabase
       .from('entries')
       .select('*')
+      .eq('workspace_id', env.workspaceId)
       .order('created_at', { ascending: false })
 
-    if (error) throw error
-    if (!data || data.length === 0) return seedEntries
+    if (error) return this.listCachedOrThrow(error)
+    if (!data || data.length === 0) {
+      const cached = await this.readCache()
+      return cached.length ? cached : seedEntries
+    }
 
-    return data.map(mapEntryRowToAiEntry)
+    const entries = data.map(mapEntryRowToAiEntry)
+    await this.writeCache(entries)
+    return entries
   }
 
   async saveAll(entries: AiEntry[]) {
+    await this.writeCache(entries)
     if (!supabase) return
 
     const rows = entries.map(mapAiEntryToEntryRow)
@@ -72,6 +85,9 @@ export class SupabaseEntriesRepository implements EntriesRepository {
   }
 
   async upsert(entry: AiEntry) {
+    const cached = await this.readCache()
+    const exists = cached.some((item) => item.id === entry.id)
+    await this.writeCache(exists ? cached.map((item) => (item.id === entry.id ? entry : item)) : [entry, ...cached])
     if (!supabase) return
 
     const { error } = await supabase.from('entries').upsert(mapAiEntryToEntryRow(entry))
@@ -79,6 +95,8 @@ export class SupabaseEntriesRepository implements EntriesRepository {
   }
 
   async delete(id: string) {
+    const cached = await this.readCache()
+    await this.writeCache(cached.filter((entry) => entry.id !== id))
     if (!supabase) return
 
     const { error } = await supabase.from('entries').delete().eq('id', id)
@@ -89,6 +107,60 @@ export class SupabaseEntriesRepository implements EntriesRepository {
     await this.saveAll(seedEntries)
     return seedEntries
   }
+
+  subscribe(onEntries: (entries: AiEntry[]) => void, onError?: (error: unknown) => void) {
+    if (!supabase || !env.workspaceId) return () => undefined
+    const client = supabase
+
+    const refresh = () => {
+      this.list()
+        .then(onEntries)
+        .catch((error: unknown) => onError?.(error))
+    }
+
+    const channel = client
+      .channel(`entries:${env.workspaceId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'entries',
+          filter: `workspace_id=eq.${env.workspaceId}`,
+        },
+        refresh,
+      )
+      .subscribe((status, error) => {
+        if (error) onError?.(error)
+        if (status === 'SUBSCRIBED') refresh()
+      })
+
+    return () => {
+      void client.removeChannel(channel)
+    }
+  }
+
+  private async listCachedOrThrow(error: unknown) {
+    const cached = await this.readCache()
+    if (cached.length) return cached
+    throw error
+  }
+
+  private async readCache() {
+    const raw = window.localStorage.getItem(CACHE_KEY)
+    if (!raw) return []
+
+    try {
+      const parsed = JSON.parse(raw) as AiEntry[]
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+
+  private async writeCache(entries: AiEntry[]) {
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify(entries))
+  }
 }
 
 export const createEntriesRepository = (mode: 'local' | 'supabase'): EntriesRepository => {
@@ -96,7 +168,7 @@ export const createEntriesRepository = (mode: 'local' | 'supabase'): EntriesRepo
   return new LocalEntriesRepository()
 }
 
-const mapEntryRowToAiEntry = (row: Record<string, unknown>): AiEntry => ({
+const mapEntryRowToAiEntry = (row: EntryRow): AiEntry => ({
   id: String(row.id),
   type: row.type as AiEntry['type'],
   title: String(row.title ?? ''),
